@@ -2,7 +2,10 @@ package io.orchesty.sdk.tunnel;
 
 import com.google.protobuf.ByteString;
 import io.grpc.ManagedChannel;
+import io.grpc.Metadata;
+import io.grpc.Status;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
+import io.grpc.stub.MetadataUtils;
 import io.grpc.stub.StreamObserver;
 import io.orchesty.sdk.WorkerConfig;
 import io.orchesty.sdk.process.Json;
@@ -39,6 +42,10 @@ public class TunnelClient {
     /** Local request timeout, the same as the Bridge's request timeout. */
     static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(60);
 
+    /** gRPC metadata key the tunnel-proxy reads the worker's ORCHESTY_API_KEY from. */
+    public static final Metadata.Key<String> API_KEY_METADATA =
+            Metadata.Key.of("orchesty-api-key", Metadata.ASCII_STRING_MARSHALLER);
+
     private final WorkerConfig config;
     private final int localPort;
     private final Duration requestTimeout;
@@ -74,6 +81,9 @@ public class TunnelClient {
         }
         if (config.getTunnelWorkerId().isEmpty()) {
             throw new IllegalStateException("TUNNEL_WORKER_ID is required when TUNNEL_ENABLED=true");
+        }
+        if (config.getOrchestyApiKey().isEmpty()) {
+            LOG.warn("[tunnel] ORCHESTY_API_KEY is not set, the tunnel-proxy may refuse this worker");
         }
         connect();
     }
@@ -124,6 +134,12 @@ public class TunnelClient {
                 .build();
 
         TunnelServiceGrpc.TunnelServiceStub stub = TunnelServiceGrpc.newStub(channel);
+        if (!config.getOrchestyApiKey().isEmpty()) {
+            // The worker's own key from its settings; the tunnel-proxy checks it belongs to TUNNEL_WORKER_ID.
+            Metadata headers = new Metadata();
+            headers.put(API_KEY_METADATA, config.getOrchestyApiKey());
+            stub = stub.withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers));
+        }
         StreamObserver<Frame> stream = stub.openTunnel(new StreamObserver<>() {
             @Override
             public void onNext(Frame frame) {
@@ -139,7 +155,15 @@ public class TunnelClient {
                 if (stopping) {
                     return;
                 }
-                LOG.warn("[tunnel] Stream error: {}", t.getMessage());
+                Status.Code code = Status.fromThrowable(t).getCode();
+                if (code == Status.Code.UNAUTHENTICATED || code == Status.Code.PERMISSION_DENIED) {
+                    LOG.error(
+                            "[tunnel] Refused by the tunnel-proxy: {}. Check ORCHESTY_API_KEY and TUNNEL_WORKER_ID "
+                                    + "against the worker settings.",
+                            t.getMessage());
+                } else {
+                    LOG.warn("[tunnel] Stream error: {}", t.getMessage());
+                }
                 scheduleReconnect();
             }
 
