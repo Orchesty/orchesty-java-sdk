@@ -5,7 +5,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>io.orchesty</groupId>
     <artifactId>orchesty-java-sdk</artifactId>
-    <version>0.1.0</version>
+    <version>0.1.1</version>
     <packaging>jar</packaging>
     <name>Orchesty Java SDK</name>
     <description>Orchesty worker SDK for Java: worker HTTP contract, tunnel client, ProcessDto, Application model and crypt.</description>

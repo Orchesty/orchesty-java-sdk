@@ -2,11 +2,16 @@ package io.orchesty.sdk.tunnel;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.google.protobuf.ByteString;
+import io.grpc.Metadata;
 import io.grpc.Server;
+import io.grpc.ServerCall;
+import io.grpc.ServerCallHandler;
+import io.grpc.ServerInterceptor;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import io.grpc.stub.StreamObserver;
 import io.javalin.Javalin;
@@ -36,6 +41,7 @@ class TunnelClientTest {
     private final CountDownLatch registered = new CountDownLatch(1);
     private final BlockingQueue<Frame> replies = new LinkedBlockingQueue<>();
     private volatile StreamObserver<Frame> toWorker;
+    private volatile Metadata openTunnelHeaders;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -75,6 +81,14 @@ class TunnelClientTest {
                         };
                     }
                 })
+                .intercept(new ServerInterceptor() {
+                    @Override
+                    public <ReqT, RespT> ServerCall.Listener<ReqT> interceptCall(
+                            ServerCall<ReqT, RespT> call, Metadata headers, ServerCallHandler<ReqT, RespT> next) {
+                        openTunnelHeaders = headers;
+                        return next.startCall(call, headers);
+                    }
+                })
                 .build()
                 .start();
     }
@@ -86,6 +100,21 @@ class TunnelClientTest {
         }
         proxy.shutdownNow();
         local.stop();
+    }
+
+    @Test
+    void apiKeyIsSentWhenOpeningTheTunnel() throws Exception {
+        connect(Duration.ofSeconds(60), "worker-api-key");
+
+        assertEquals("worker-api-key", openTunnelHeaders.get(TunnelClient.API_KEY_METADATA));
+    }
+
+    @Test
+    void apiKeyIsOmittedWhenNotConfigured() throws Exception {
+        connect(Duration.ofSeconds(60));
+
+        assertNotNull(openTunnelHeaders);
+        assertNull(openTunnelHeaders.get(TunnelClient.API_KEY_METADATA));
     }
 
     @Test
@@ -142,10 +171,15 @@ class TunnelClientTest {
     }
 
     private void connect(Duration requestTimeout) throws InterruptedException {
+        connect(requestTimeout, "");
+    }
+
+    private void connect(Duration requestTimeout, String apiKey) throws InterruptedException {
         WorkerConfig config = WorkerConfig.builder()
                 .cryptSecret("ThisIsNotSoSecret")
                 .tunnelProxyUrl("127.0.0.1:" + proxy.getPort())
                 .tunnelWorkerId("test-worker")
+                .orchestyApiKey(apiKey)
                 .build();
         client = new TunnelClient(config, local.port(), requestTimeout);
         client.start();
